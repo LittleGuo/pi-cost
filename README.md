@@ -48,9 +48,19 @@ Token Plan 的套餐 API Key（`sk-sp-` 开头）查不到额度，只能读控�
 - 文件 `~/.pi/agent/qwen-token-plan-cookie.txt`（推荐，改完 `/reload` 就生效）
 - 环境变量 `QWEN_TOKEN_PLAN_COOKIE`（或 `BAILIAN_CONSOLE_COOKIE`），优先级高于文件；用这个需要重启 pi
 
-Cookie 获取：F12 → Network → 任意请求 → Request Headers → 复制以 `login_qianwenai_ticket=` 在内的整条 `cookie:`。
+Cookie 两种拿法：
 
-不配也能用，只是状态栏不显示额度，只显示本会话 tokens。Cookie 过期后额度会消失，重新复制一条即可。
+- 手动：F12 → Network → 任意请求 → Request Headers → 复制以 `login_qianwenai_ticket=` 在内的整条 `cookie:`
+- 自动：先**完全退出 Brave**（含后台进程），然后执行：
+
+```bash
+node tools/refresh-qwen-cookie.mjs              # 默认 profile：Default
+node tools/refresh-qwen-cookie.mjs --profile "Profile 1"
+```
+
+  脚本会无头启动 Brave，让它自己解密并读出 `qianwenai.com` 的 Cookie，写入 `~/.pi/agent/qwen-token-plan-cookie.txt`，然后关掉无头 Brave。前提：已在该机器的 Brave 里登录 https://platform.qianwenai.com，Node 22+。做完在 pi 里 `/reload`。
+
+不配也能用，只是状态栏不显示额度，只显示本会话 tokens。Cookie 过期后额度会消失，重新跑一次脚本或手动复制即可。
 
 ## 配置单价
 
@@ -118,8 +128,9 @@ pi 的 `cost` 没有时间维度，只能填**峰时价**。本项目统一按**
 ## 文件
 
 ```
-index.ts      插件本体（单文件，无依赖）
-package.json  pi 包清单
+index.ts                        插件本体（单文件，无依赖）
+package.json                    pi 包清单
+tools/refresh-qwen-cookie.mjs   从本机 Brave 刷新 Token Plan Cookie（Node 22+）
 ```
 
 ## License
