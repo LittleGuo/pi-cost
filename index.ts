@@ -1,11 +1,16 @@
 /**
- * pi-cost: shows the DeepSeek account balance and this session's cost in the footer.
+ * pi-cost: shows the account balance / plan quota and this session's cost in the footer.
  *
- * Balance comes from DeepSeek's GET /user/balance (CNY account), session cost is the sum of pi's
+ * DeepSeek: balance comes from GET /user/balance (CNY account), session cost is the sum of pi's
  * usage cost for the current branch, already in CNY. Costs are listed at peak rates; off-peak
  * calls (nights, weekends, CN public holidays) are billed at half, so they are halved here.
+ * Qwen Token Plan: a subscription billed in Credits (cost is 0), so the footer shows the remaining
+ * monthly quota from the qianwenai console (needs QWEN_TOKEN_PLAN_COOKIE) and session tokens.
  */
 
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const STATUS_KEY = "pi-cost";
@@ -59,6 +64,11 @@ function toActualCost(cost: number, at: Date | undefined, provider: string | und
 	return isOffPeak(at) ? cost * OFF_PEAK_FACTOR : cost;
 }
 
+const QWEN_TOKEN_PLAN_PROVIDERS = new Set(["qwen-token-plan-individual-cn"]);
+const QWEN_ORIGIN = "https://platform-home.qianwenai.com";
+const QWEN_PAGE = `${QWEN_ORIGIN}/analytics/token-plan/individual`;
+const QWEN_USAGE_API = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage";
+
 let balanceText: string | undefined;
 let balanceProvider: string | undefined;
 let balanceCheckedAt = 0;
@@ -76,6 +86,12 @@ function formatMoney(amount: number, currency: string): string {
 	const symbol = currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `;
 	const digits = amount === 0 ? 2 : amount < 1 ? 4 : 2;
 	return `${symbol}${amount.toFixed(digits)}`;
+}
+
+function formatTokens(tokens: number): string {
+	if (tokens < 1_000) return String(tokens);
+	if (tokens < 1_000_000) return `${(tokens / 1_000).toFixed(1)}k`;
+	return `${(tokens / 1_000_000).toFixed(2)}M`;
 }
 
 function sessionUsage(ctx: ExtensionContext): { cost: number; tokens: number } {
@@ -107,10 +123,13 @@ function sessionUsage(ctx: ExtensionContext): { cost: number; tokens: number } {
 
 function paintStatus(ctx: ExtensionContext): void {
 	const { cost, tokens } = sessionUsage(ctx);
+	const plan = QWEN_TOKEN_PLAN_PROVIDERS.has(ctx.model?.provider ?? "");
 	const parts: string[] = [];
-	if (balanceText) parts.push(`余额 ${balanceText}`);
-	// pi substitutes zero rates when models.json has no cost, so non-zero usage with zero cost means unpriced.
-	parts.push(`本会话 ${tokens > 0 && cost === 0 ? "未配置单价" : formatMoney(cost, "CNY")}`);
+	if (balanceText) parts.push(plan ? `额度 ${balanceText}` : `余额 ${balanceText}`);
+	// pi substitutes zero rates when models.json has no cost, so non-zero usage with zero cost means
+	// unpriced — unless it's a subscription plan, where zero is expected and tokens are the measure.
+	if (plan && cost === 0) parts.push(`本会话 ${formatTokens(tokens)} tokens`);
+	else parts.push(`本会话 ${tokens > 0 && cost === 0 ? "未配置单价" : formatMoney(cost, "CNY")}`);
 	ctx.ui.setStatus(STATUS_KEY, parts.join(" · "));
 }
 
@@ -122,6 +141,14 @@ async function refreshBalance(ctx: ExtensionContext): Promise<void> {
 		balanceText = undefined;
 	}
 	balanceCheckedAt = Date.now();
+	if (QWEN_TOKEN_PLAN_PROVIDERS.has(model.provider)) {
+		try {
+			balanceText = await fetchQwenQuota();
+		} catch {
+			// Best effort: keep the last known quota and try again after the TTL.
+		}
+		return;
+	}
 	if (model.provider !== "deepseek") return; // only DeepSeek exposes /user/balance
 
 	try {
@@ -143,6 +170,96 @@ async function refreshBalance(ctx: ExtensionContext): Promise<void> {
 	} catch {
 		// Best effort: keep the last known balance and try again after the TTL.
 	}
+}
+
+/** First object anywhere in the tree that owns `key` (console payloads nest differently per API). */
+function findField(value: unknown, key: string): unknown {
+	const queue: unknown[] = [value];
+	while (queue.length > 0) {
+		const current = queue.shift();
+		if (!current || typeof current !== "object") continue;
+		const record = current as Record<string, unknown>;
+		if (key in record) return record[key];
+		queue.push(...Object.values(record));
+	}
+	return undefined;
+}
+
+/**
+ * Token Plan quota lives behind the qianwenai console gateway, which takes the browser session
+ * cookie (the sk-sp API key cannot read it). Returns "剩余 82%".
+ * shortcut: monthly quota only, ignores add-on packs and the per-5-hour window.
+ */
+function readCookieFile(): string | undefined {
+	try {
+		return readFileSync(join(homedir(), ".pi", "agent", "qwen-token-plan-cookie.txt"), "utf8").trim() || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function fetchQwenQuota(): Promise<string | undefined> {
+	const cookie =
+		(process.env.QWEN_TOKEN_PLAN_COOKIE ?? process.env.BAILIAN_CONSOLE_COOKIE)?.trim() || readCookieFile();
+	if (!cookie) return undefined;
+	const headers = {
+		Accept: "application/json",
+		Cookie: cookie,
+		Origin: QWEN_ORIGIN,
+		Referer: QWEN_PAGE,
+		"User-Agent": "Mozilla/5.0",
+	};
+	const info = (await (
+		await fetch(`${QWEN_ORIGIN}/tool/user/info.json`, { headers, signal: AbortSignal.timeout(10_000) })
+	).json()) as { data?: { secToken?: string } };
+	const secToken = info.data?.secToken;
+	if (!secToken) return undefined;
+	const params = {
+		Api: QWEN_USAGE_API,
+		V: "1.0",
+		Data: {
+			cornerstoneParam: {
+				feTraceId: String(Date.now()),
+				feURL: QWEN_PAGE,
+				protocol: "V2",
+				console: "ONE_CONSOLE",
+				productCode: "p_efm",
+				switchUserType: 3,
+				domain: "platform-home.qianwenai.com",
+				consoleSite: "QIANWENAI",
+				userNickName: "",
+				userPrincipalName: "",
+				xsp_lang: "zh-CN",
+			},
+		},
+	};
+	const query = new URLSearchParams({
+		action: "BroadScopeAspnGateway",
+		product: "sfm_bailian",
+		api: QWEN_USAGE_API,
+		_v: "undefined",
+	});
+	const body = new URLSearchParams({
+		product: "sfm_bailian",
+		action: "BroadScopeAspnGateway",
+		region: "cn-beijing",
+		language: "zh-CN",
+		params: JSON.stringify(params),
+		sec_token: secToken,
+	});
+	const response = await fetch(`https://cs-data.qianwenai.com/data/api.json?${query}`, {
+		method: "POST",
+		headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" },
+		body,
+		signal: AbortSignal.timeout(10_000),
+	});
+	if (!response.ok) return undefined;
+	const outer = (await response.json()) as { data?: { DataV2?: { data?: unknown } } };
+	const payload = outer.data?.DataV2?.data;
+	const used = Number(findField(payload, "per1MonthPercentage"));
+	if (!Number.isFinite(used)) return undefined;
+	const remaining = (1 - Math.min(1, Math.max(0, used))) * 100;
+	return `剩余 ${Number(remaining.toFixed(1))}%`;
 }
 
 export default function (pi: ExtensionAPI) {
