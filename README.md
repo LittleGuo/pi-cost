@@ -1,16 +1,19 @@
 # pi-cost
 
-在 [pi](https://pi.dev) 状态栏显示 **DeepSeek 账户余额**和**当前会话花费**（人民币）。
+在 [pi](https://pi.dev) 状态栏显示 **DeepSeek 账户余额 / 千问 Token Plan 额度**和**当前会话花费**。
 
 ```
 余额 ¥32.94 · 本会话 ¥0.0125
+额度 剩余 82% · 本会话 123.0k tokens
 ```
 
 ## 功能
 
-- 余额：用当前供应商解析出的 API key 调 `GET /user/balance`，取 CNY 余额
-- 花费：汇总当前分支每条 usage 的费用，按 DeepSeek 峰谷规则折算（谷时 5 折）
-- 每次对话结束刷新花费，余额最多每 5 分钟拉一次
+- DeepSeek 余额：用当前供应商解析出的 API key 调 `GET /user/balance`，取 CNY 余额
+- DeepSeek 花费：汇总当前分支每条 usage 的费用，按峰谷规则折算（谷时 5 折）
+- 千问 Token Plan 额度：读千问 AI 平台控制台的月度额度剩余百分比（需配 Cookie，见下）
+- 千问 Token Plan 会话：套餐按 Credits 计费、单价为 0，所以显示本会话总 token 数
+- 每次对话结束刷新花费，余额/额度最多每 5 分钟拉一次
 - 没配单价时显示 `未配置单价`，不会假装是 0 元
 
 ## 安装
@@ -33,7 +36,21 @@ pi -e /path/to/pi-cost
 
 卸载：`pi remove git:github.com/LittleGuo/pi-cost`
 
-要求：pi 1.6+，供应商为 `deepseek`（`https://api.deepseek.com`），已通过 `DEEPSEEK_API_KEY` 或 `/login deepseek` 配好 key。
+要求：pi 1.6+。
+
+- DeepSeek：供应商为 `deepseek`（`https://api.deepseek.com`），已通过 `DEEPSEEK_API_KEY` 或 `/login deepseek` 配好 key。
+- 千问 Token Plan：供应商为 `qwen-token-plan-individual-cn`。会话 token 数不需要额外配置；要在状态栏看剩余额度，还需要设置浏览器 Cookie（见下）。
+
+### 千问 Token Plan 额度 Cookie
+
+Token Plan 的套餐 API Key（`sk-sp-` 开头）查不到额度，只能读控制台接口，所以需要登录 [千问 AI 平台](https://platform.qianwenai.com) 后拿到浏览器的整条 Cookie，放在下面任一位置：
+
+- 文件 `~/.pi/agent/qwen-token-plan-cookie.txt`（推荐，改完 `/reload` 就生效）
+- 环境变量 `QWEN_TOKEN_PLAN_COOKIE`（或 `BAILIAN_CONSOLE_COOKIE`），优先级高于文件；用这个需要重启 pi
+
+Cookie 获取：F12 → Network → 任意请求 → Request Headers → 复制以 `login_qianwenai_ticket=` 在内的整条 `cookie:`。
+
+不配也能用，只是状态栏不显示额度，只显示本会话 tokens。Cookie 过期后额度会消失，重新复制一条即可。
 
 ## 配置单价
 
@@ -87,12 +104,15 @@ pi 的 `cost` 没有时间维度，只能填**峰时价**。本项目统一按**
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PI_CN_HOLIDAYS` | 空 | 逗号分隔的 `YYYY-MM-DD`，追加到内置节假日表 |
+| `QWEN_TOKEN_PLAN_COOKIE` | 读 `~/.pi/agent/qwen-token-plan-cookie.txt` | 千问 AI 平台控制台 Cookie，用于查 Token Plan 剩余额度（也认 `BAILIAN_CONSOLE_COOKIE`） |
 
 ## 已知限制
 
 - pi 把 `cost` 当 USD，自带 footer 和 `/session` 会用 `$` 显示人民币数值；本插件固定显示 `¥`
 - 只有 `models.json` 里按人民币配了价的模型才准确
 - 非 deepseek 供应商只显示会话花费，不显示余额、不做峰谷修正
+- Token Plan 额度只读个人版（`qwen-token-plan-individual-cn`）的月度百分比，不含加油包和 5 小时窗口；团队版不支持
+- Token Plan 会话只显示 token 数，不折算 Credits
 - 花费是本地估算，和 DeepSeek 账单可能有极小差异（并发调用、跨峰谷边界的请求）
 
 ## 文件
